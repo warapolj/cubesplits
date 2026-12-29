@@ -1,0 +1,5 @@
+{
+  "extName": { "message": "CubeSplits" },
+  "extDescription": { "message": "ดูเวลาจาก csTimer แยกแต่ละช่วงของ solve เทียบกับเป้า พร้อมกราฟพัฒนาการ อ่านอย่างเดียวและไม่ส่งข้อมูลออกนอกเครื่อง" },
+  "openDashboard": { "message": "เปิด CubeSplits" }
+}
