@@ -1,7 +1,6 @@
 import { h, svg } from './dom.js';
-import { formatMean, formatShort, formatSolve } from './format.js';
+import { formatDate, formatMean, formatShort, formatSolve } from './format.js';
 import { t } from './i18n.js';
-import { formatDate } from './summary.js';
 
 const STEPS = [0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600].map((s) => s * 1000);
 const HEIGHT = 300;
@@ -29,12 +28,12 @@ function xTicks(n, width) {
 // Draws into `box` for its current width.
 export function drawProgress(box, { solves, average, target, settings }) {
   const width = Math.max(box.clientWidth, 320);
-  const right = target ? PAD.right : 20;
+  const right = target.avg || target.best ? PAD.right : 20;
   const plotW = width - PAD.left - right;
   const plotH = HEIGHT - PAD.top - PAD.bottom;
-  const goals = target
-    ? [['avg', 'targetAvgLine'], ['best', 'targetBestLine']].filter(([k]) => target[k]).map(([k, key]) => ({ k, ms: target[k], text: t(key, { time: formatShort(target[k]) }) }))
-    : [];
+  const goals = [['avg', 'targetAvgLine'], ['best', 'targetBestLine']]
+    .filter(([k]) => target[k])
+    .map(([k, key]) => ({ k, ms: target[k], text: t(key, { time: formatShort(target[k]) }) }));
 
   const times = solves.map((s) => (s.dnf ? null : s.time));
   const shown = times.filter((v) => v !== null);

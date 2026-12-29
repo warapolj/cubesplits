@@ -1,76 +1,73 @@
-import { compareSessions, comparable, gapOf, gapText, phaseNames } from './compare.js';
-import { formatMean, formatShort, formatSolve, formatTime } from './format.js';
-import { locale, t } from './i18n.js';
-import { overview, splits, worstPhase } from './stats.js';
-import { phasePlan, totalOf } from './targets.js';
+import { compareSessions, comparable, gapOf, gapText, targetStanding } from './compare.js';
+import { formatDate, formatDuration, formatMean, formatShort, formatSolve, formatTime } from './format.js';
+import { t } from './i18n.js';
+import { latestPbs, overview, practice } from './stats.js';
+import { targetFor } from './targets.js';
 
 const RECENT = 12;
+export const PB_SHOWN = 6;
 
-export const formatDate = (sec) =>
-  sec ? new Date(sec * 1000).toLocaleDateString(locale, { year: 'numeric', month: 'short', day: 'numeric' }) : '-';
+export const pbLabel = (n) => (n === 1 ? t('single') : `Ao${n}`);
 
 // Plain text meant to be pasted into a chat with the coach.
-export function buildSummary({ session, other, settings, targets, limit }) {
-  const o = overview(session, settings);
-  const plan = phasePlan(session, targets);
+export function buildSummary({ sessions, session, other, settings, targets, period, now }) {
   const avg = (ms) => formatMean(ms, settings);
   const time = (ms) => formatTime(ms, settings);
-  const breakdown = (s) => s.phases.map(time).join(' + ');
+  const p = practice(sessions, period, now);
+  const days = period.days;
 
-  const head = [t('sumTitle'), t('sumSession', { name: session.name })];
-  if (session.scramble) head.push(t('sumScramble', { type: session.scramble }));
+  const blocks = [[
+    t('sumTitle'),
+    t('sumPractice', { days, n: p.current.count, spent: formatDuration(p.current.spent) }),
+    t('sumBefore', { days, n: p.previous.count, spent: formatDuration(p.previous.spent) }),
+  ]];
+  if (p.sessions.length) {
+    blocks.push([
+      t('sumSessions', { days }),
+      ...p.sessions.map(({ session: s, current: c, previous: b }) => {
+        const row = { name: s.name, n: c.count, spent: formatDuration(c.spent), mean: c.mean === null ? 'DNF' : avg(c.mean) };
+        return c.mean !== null && b.mean !== null
+          ? t('sumSessionTrend', { ...row, before: avg(b.mean), beforeN: b.count, gap: gapText(gapOf(c.mean, b.mean), 'trend') })
+          : t('sumSessionRow', row);
+      }),
+    ]);
+  }
+  const pbs = latestPbs(sessions, settings).slice(0, PB_SHOWN);
+  if (pbs.length) {
+    blocks.push([
+      t('pbTitle'),
+      ...pbs.map((x) => t('sumPb', {
+        date: formatDate(x.date), name: x.session.name, kind: pbLabel(x.n), time: avg(x.value), previous: avg(x.previous),
+      })),
+    ]);
+  }
+
+  const o = overview(session, settings);
   if (o.count) {
-    head.push(t('sumDates', { from: formatDate(session.solves[0].date), to: formatDate(session.solves.at(-1).date) }));
-  }
-  head.push(t('sumCount', { n: o.count, dnf: o.dnf, plus2: o.plus2 }));
-  const blocks = [head];
-  if (!o.count) return blocks.flat().join('\n');
-
-  head.push(t('sumBestMean', { best: time(o.best), mean: avg(o.mean) }));
-  for (const a of o.averages) {
-    if (a.current !== null) head.push(t('sumAverage', { n: a.n, current: avg(a.current), best: avg(a.best) }));
-  }
-  if (plan.set) {
-    const total = totalOf(plan.set);
-    head.push(t('sumTarget', { name: plan.set.name, avg: formatShort(total.avg), best: formatShort(total.best) }));
-  }
-
-  const s = splits(session, plan.count, limit);
-  if (s) {
-    const names = phaseNames(plan);
-    const window = limit ? t('windowLast', { n: limit }) : t('windowAll');
-    const block = [t('sumSplits', { used: s.used, window })];
-    s.phases.forEach((ms, i) => {
-      const row = { n: i + 1, name: names[i], mean: avg(ms) };
-      const target = plan.matches && plan.set.phases[i].avg;
-      block.push(target
-        ? t('sumPhaseTarget', { ...row, target: formatShort(target), gap: gapText(gapOf(ms, target)) })
-        : t('sumPhase', row));
-    });
-    if (plan.matches) {
-      const goals = plan.set.phases.map((p) => p.avg);
-      const w = worstPhase(s.phases, goals);
-      if (s.phases[w] > goals[w]) block.push(t('sumWorst', { phase: names[w], gap: gapText(gapOf(s.phases[w], goals[w])) }));
+    const target = targetFor(session, targets);
+    const block = [
+      t('sumSession', { name: session.name }),
+      t('sumDates', { from: formatDate(session.solves[0].date), to: formatDate(session.solves.at(-1).date) }),
+      t('sumCount', { n: o.count, dnf: o.dnf, plus2: o.plus2 }),
+      t('sumBestMean', { best: time(o.best), mean: avg(o.mean) }),
+    ];
+    for (const a of o.averages) {
+      if (a.current !== null) block.push(t('sumAverage', { n: a.n, current: avg(a.current), best: avg(a.best) }));
     }
-    block.push(t('sumBestSolve', { time: formatSolve(s.best, settings), phases: breakdown(s.best) }));
-    if (plan.matches) {
-      block.push(t('sumBestTarget', { phases: plan.set.phases.map((p) => formatShort(p.best)).join(' + ') }));
-    }
+    if (target.avg) block.push(t('sumTargetAvg', { time: formatShort(target.avg) }));
+    if (target.best) block.push(t('sumTargetBest', { time: formatShort(target.best) }));
+    const standing = targetStanding(o, target);
+    if (standing) block.push(t('sumStanding', { label: standing.label, gap: gapText(standing.gap) }));
+    const recent = session.solves.slice(-RECENT);
+    block.push(t('sumRecent', { n: recent.length, times: recent.map((s) => formatSolve(s, settings)).join(', ') }));
     blocks.push(block);
   }
 
-  const recent = session.solves.slice(-RECENT);
-  blocks.push([
-    t('sumRecent', { n: recent.length }),
-    ...recent.map((x) => formatSolve(x, settings) + (x.phases.length > 1 ? ` = ${breakdown(x)}` : '')),
-  ]);
-
-  if (other) {
-    const c = compareSessions(session, other, targets, settings, limit);
-    const rows = [...(c.phases?.rows || []), ...c.totals].filter(comparable);
+  if (other && o.count) {
+    const rows = compareSessions(session, other, settings).filter(comparable);
     if (rows.length) {
       blocks.push([
-        t('sumCompare', { name: other.name }),
+        t('sumCompare', { a: session.name, b: other.name }),
         ...rows.map((r) => t('sumCompareRow', { label: r.label, a: avg(r.a), b: avg(r.b), gap: gapText(gapOf(r.a, r.b)) })),
       ]);
     }

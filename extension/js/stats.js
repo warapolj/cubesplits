@@ -34,21 +34,17 @@ export function parseData(raw) {
   return { settings, sessions, currentId: Number(p.session) || 1 };
 }
 
-// csTimer stores [penalty, end of last phase, ..., end of first phase], all
-// cumulative, and drops the digits it does not display before averaging.
-export function parseSolve(t, date, unit) {
+// csTimer stores [penalty, total time, ...phase times] and drops the digits it
+// does not display before averaging.
+export function parseSolve([penalty, end = 0], date, unit) {
   const cut = (ms) => Math.trunc(ms / unit) * unit;
-  const [penalty, ...ends] = t;
-  ends.reverse();
-  const end = ends.at(-1) || 0;
   const dnf = penalty === -1;
   return {
-    date,
+    date, // seconds, 0 when csTimer has none
     dnf,
     penalty: dnf ? 0 : penalty,
-    raw: cut(end),
+    raw: cut(end), // time on the clock, also for a DNF
     time: dnf ? DNF : cut(penalty + end),
-    phases: ends.map((e, i) => cut(e - (ends[i - 1] || 0))),
   };
 }
 
@@ -122,43 +118,72 @@ export function overview(session, settings) {
   };
 }
 
-// How many phases this session is split into: the wanted number if any solve has
-// it, otherwise the most common number of phases. 0 means it is not split.
-export function phaseCount(session, wanted = 0) {
-  const seen = new Map();
-  for (const s of session.solves) {
-    const n = s.phases.length;
-    if (n > 1) seen.set(n, (seen.get(n) || 0) + 1);
+// Practice periods, in days, and how many days each bar covers.
+export const PERIODS = [
+  { days: 7, bucket: 1 },
+  { days: 28, bucket: 1 },
+  { days: 84, bucket: 7 },
+];
+
+// Solves and time on the clock over the last `days` days including today, next to
+// the same number of days before that. Days follow the computer's time zone.
+export function practice(sessions, { days, bucket }, now = new Date()) {
+  const midnight = (back) => new Date(now.getFullYear(), now.getMonth(), now.getDate() - back).getTime();
+  const end = midnight(-1);
+  const start = midnight(days - 1);
+  const before = midnight(2 * days - 1);
+  const within = (solves, from, to) => solves.filter((s) => s.date * 1000 >= from && s.date * 1000 < to);
+  const sum = (solves) => ({
+    count: solves.length,
+    spent: solves.reduce((a, s) => a + s.raw, 0),
+    mean: mean(solves.map((s) => s.time)),
+  });
+
+  const all = sessions.flatMap((s) => s.solves);
+  const recent = within(all, start, end);
+  const buckets = [];
+  for (let back = days; back > 0; back -= bucket) {
+    const from = midnight(back - 1);
+    const to = midnight(back - 1 - bucket);
+    const { count, spent } = sum(within(recent, from, to));
+    buckets.push({ from, to, count, spent });
   }
-  if (seen.has(wanted)) return wanted;
-  return [...seen].sort((a, b) => b[1] - a[1])[0]?.[0] || 0;
-}
-
-export const lastSolves = (solves, limit) => (limit ? solves.slice(-limit) : solves);
-
-// Phase times leave out DNF solves and do not include +2, like csTimer.
-export function splits(session, count, limit = 0) {
-  if (!count) return null;
-  const pool = lastSolves(session.solves, limit);
-  const used = pool.filter((s) => !s.dnf && s.phases.length === count);
-  if (!used.length) return null;
   return {
-    count,
-    used: used.length,
-    pool: pool.length,
-    plus2: used.some((s) => s.penalty > 0),
-    phases: Array.from({ length: count }, (_, i) => mean(used.map((s) => s.phases[i]))),
-    total: mean(used.map((s) => s.raw)),
-    best: used.reduce((a, b) => (b.time < a.time ? b : a)),
+    current: sum(recent),
+    previous: sum(within(all, before, start)),
+    buckets,
+    undated: all.filter((s) => !s.date).length,
+    last: all.reduce((a, s) => Math.max(a, s.date), 0),
+    sessions: sessions
+      .map((session) => ({
+        session,
+        current: sum(within(session.solves, start, end)),
+        previous: sum(within(session.solves, before, start)),
+      }))
+      .filter((x) => x.current.count)
+      .sort((a, b) => b.current.spent - a.current.spent),
   };
 }
 
-// Index of the phase furthest over its target, or closest to it when every phase
-// is already on target.
-export function worstPhase(phases, targets) {
-  let worst = 0;
-  phases.forEach((ms, i) => {
-    if (ms - targets[i] > phases[worst] - targets[worst]) worst = i;
-  });
-  return worst;
+// The standing PB of every session for single, Ao5, Ao12 and Ao100, newest first.
+// A PB needs an earlier result to beat, so a first solve does not count.
+export function latestPbs(sessions, settings) {
+  const found = [];
+  for (const session of sessions) {
+    const times = session.solves.map((s) => s.time);
+    for (const n of [1, 5, 12, 100]) {
+      const values = n === 1 ? times : rollingAverage(times, n, settings);
+      let best = null;
+      let previous = null;
+      let at = -1;
+      values.forEach((v, i) => {
+        if (!isTime(v) || (best !== null && v >= best)) return;
+        previous = best;
+        best = v;
+        at = i;
+      });
+      if (previous !== null) found.push({ session, n, value: best, previous, date: session.solves[at].date });
+    }
+  }
+  return found.sort((a, b) => b.date - a.date || a.n - b.n);
 }

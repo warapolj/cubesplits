@@ -41,11 +41,12 @@ export async function readCsTimer() {
     });
   }
 
-  // Scrambles and comments stay in the page; the dashboard does not need them.
+  // Keep only [penalty, total time] and the date. In a multi-phase solve the total
+  // comes first and the phase times follow, so the same two entries are right.
   const slim = (solves) =>
     (Array.isArray(solves) ? solves : [])
       .filter((s) => Array.isArray(s) && Array.isArray(s[0]))
-      .map((s) => [s[0], s[3] || 0]);
+      .map((s) => [s[0].slice(0, 2), s[3] || 0]);
 
   try {
     let props = {};

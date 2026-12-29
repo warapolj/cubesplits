@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
 import { formatMean, formatTime } from '../../extension/js/format.js';
-import { overview, parseData, phaseCount, splits } from '../../extension/js/stats.js';
+import { PERIODS, latestPbs, overview, parseData, practice } from '../../extension/js/stats.js';
 import { readCsTimer } from '../../extension/js/reader.js';
 import { sampleExport, sampleIds } from './sample.mjs';
 
@@ -124,27 +124,14 @@ async function compareNumbers(page, dash) {
       assert.deepEqual([formatMean(a.current, settings), formatMean(a.best, settings)], row, `${session.name} ao${a.n}`);
       shown.push(`ao${a.n} ${row.join('/')}`);
     }
-    const count = phaseCount(session, 5);
-    const s = splits(session, count);
-    if (s) {
-      // Known difference: csTimer counts the whole time of an unsplit solve as
-      // phase 1, so a session split only partway through gets a slow phase 1.
-      const unsplit = session.solves.some((x) => !x.dnf && x.phases.length === 1);
-      s.phases.forEach((ms, i) => {
-        const same = formatMean(ms, settings) === theirs.by[i + 1];
-        assert.equal(same, !(unsplit && i === 0), `${session.name} phase ${i + 1}: ${formatMean(ms, settings)} / ${theirs.by[i + 1]}`);
-      });
-      shown.push(`phases ${s.phases.map((ms) => formatMean(ms, settings)).join(' ')}`);
-    }
     passed(`${session.name}: ${solves} best ${formatTime(o.best, settings)} mean ${average} ${shown.join(' | ')}`);
 
     if (!dash) continue;
     // And the page really displays those numbers.
     await dash.bringToFront();
-    await dash.waitForTimeout(500); // it reads again when it becomes visible
     await dash.locator('select[name="session"]').selectOption(String(id));
     const text = await dash.locator('.stats').innerText();
-    for (const v of [formatTime(o.best, settings), formatMean(o.mean, settings), ...o.averages.filter((a) => a.current !== null).flatMap((a) => [formatMean(a.current, settings), formatMean(a.best, settings)])]) {
+    for (const v of [String(o.count), formatTime(o.best, settings), formatMean(o.mean, settings), ...o.averages.filter((a) => a.current !== null).flatMap((a) => [formatMean(a.current, settings), formatMean(a.best, settings)])]) {
       assert.ok(text.includes(v), `${session.name}: ${v} on the dashboard`);
     }
   }
@@ -152,8 +139,12 @@ async function compareNumbers(page, dash) {
 
 await withChrome(async (chrome) => {
   const { context } = chrome;
-
-  let dash = await openDashboard(chrome);
+  const dash = await openDashboard(chrome);
+  const reopen = async () => {
+    await dash.bringToFront();
+    await dash.reload();
+    await dash.locator('.stats').waitFor();
+  };
   await dash.getByRole('heading', { name: 'เปิด csTimer ไว้ก่อน' }).waitFor();
   passed('no csTimer tab: asks to open it');
 
@@ -174,19 +165,15 @@ await withChrome(async (chrome) => {
   passed('reading before csTimer has data leaves no database behind');
 
   const timer = await openCsTimer(context);
-  await dash.bringToFront();
-  await dash.reload();
-  await dash.locator('.stats').waitFor();
+  await reopen();
   passed('fresh csTimer without solves: dashboard opens');
 
   await timer.bringToFront();
   await importSample(timer, sampleExport());
   const before = await dump(timer);
-  await dash.bringToFront();
-  await dash.reload();
-  await dash.locator('.split-table').first().waitFor();
+  await reopen();
   for (const id of sampleIds) await dash.locator('select[name="session"]').selectOption(String(id));
-  for (const v of ['12', '50', '0']) await dash.locator(`input[name="window"][value="${v}"]`).check();
+  for (const { days } of PERIODS) await dash.locator(`input[name="period"][value="${days}"]`).check();
   await dash.getByRole('button', { name: 'อ่านข้อมูลใหม่' }).click();
   await dash.getByRole('button', { name: 'คัดลอกสรุป' }).click();
   await dash.waitForTimeout(500);
@@ -194,6 +181,7 @@ await withChrome(async (chrome) => {
   passed('csTimer data is identical after using the dashboard');
 
   await dash.locator('select[name="session"]').selectOption('2');
+  await dash.locator('input[name="period"][value="28"]').check();
   await dash.getByRole('button', { name: 'คัดลอกสรุป' }).click();
   await dash.getByText('คัดลอกสรุปแล้ว').waitFor();
   // Only this test reads the clipboard, and it does so from the csTimer page.
@@ -201,39 +189,47 @@ await withChrome(async (chrome) => {
   await timer.bringToFront();
   const summary = await timer.evaluate(() => navigator.clipboard.readText());
   await dash.bringToFront();
-  assert.match(summary, /ห่างเป้าที่สุด: Centers 4/);
   writeFileSync(join(output, 'summary.txt'), summary);
+  const own = parseData(await timer.evaluate(readCsTimer));
+  assert.ok(summary.includes(`28 วันล่าสุด: ${practice(own.sessions, PERIODS[1]).current.count} solve`));
   passed('summary copied');
 
-  // Targets: edit, keep after reload, invalid input refused.
-  await dash.getByRole('button', { name: 'แก้เป้า' }).click();
-  await dash.getByLabel('เป้าเฉลี่ย 2', { exact: true }).fill('1:00');
-  await dash.screenshot({ path: join(output, 'editor.png') });
-  await dash.getByLabel('เป้าเฉลี่ย 4', { exact: true }).fill('x');
-  await dash.getByRole('button', { name: 'บันทึกเป้า' }).click();
-  await dash.getByText('กรอกชื่อและเวลาให้ครบ').waitFor();
-  await dash.getByLabel('เป้าเฉลี่ย 4', { exact: true }).fill('16');
-  await dash.getByRole('button', { name: 'บันทึกเป้า' }).click();
-  await dash.reload();
-  await dash.locator('.split-table').first().waitFor();
-  assert.match(await dash.locator('.split-table').first().innerText(), /1:00/);
-  await dash.getByRole('button', { name: 'แก้เป้า' }).click();
-  await dash.getByRole('button', { name: 'คืนค่าเริ่มต้น' }).click();
-  await dash.getByRole('button', { name: 'บันทึกเป้า' }).click();
-  passed('targets can be edited, are kept, and refuse bad input');
+  const avg = dash.locator('input[name="target-avg"]');
+  assert.equal(await avg.inputValue(), '2:30');
+  assert.equal(await dash.locator('input[name="target-best"]').inputValue(), '2:15');
+  await avg.fill('2:75');
+  await avg.press('Enter');
+  await dash.getByText('ใส่เวลาเป็นวินาที').waitFor();
+  for (const value of ['2:40', '', '2:30']) {
+    await avg.fill(value);
+    await avg.press('Enter');
+    await reopen();
+    assert.equal(await avg.inputValue(), value);
+    assert.equal(await dash.locator('.goal-label', { hasText: `เป้าเฉลี่ย ${value}` }).count(), value ? 1 : 0);
+  }
+  passed('targets can be set, cleared, are kept, and refuse bad input');
 
-  await dash.waitForTimeout(4200);
+  // The overview on the page is the one computed from csTimer's data.
+  const pbs = latestPbs(own.sessions, own.settings);
+  assert.ok((await dash.locator('.pbs li').first().innerText()).includes(formatMean(pbs[0].value, own.settings)));
+  for (const period of PERIODS) {
+    await dash.locator(`input[name="period"][value="${period.days}"]`).check();
+    const p = practice(own.sessions, period);
+    assert.ok((await dash.locator('.practice h1').innerText()).includes(` ${p.current.count} solve`));
+    assert.equal(await dash.locator('.trend tbody tr').count(), p.sessions.length);
+    await dash.screenshot({ path: join(output, `dashboard-${period.days}.png`) });
+  }
+  passed('practice overview and latest PBs are on the page');
+
+  await dash.locator('input[name="period"][value="28"]').check();
+  await dash.waitForTimeout(4200); // the "copied" message goes away
   await dash.screenshot({ path: join(output, 'dashboard.png'), fullPage: true });
-  await dash.screenshot({ path: join(output, 'dashboard-top.png') });
+  await dash.locator('.practice .chart svg').first().hover();
+  await dash.screenshot({ path: join(output, 'dashboard-hover.png') });
   await dash.emulateMedia({ colorScheme: 'dark' });
   await dash.screenshot({ path: join(output, 'dashboard-dark.png'), fullPage: true });
   await dash.emulateMedia({ colorScheme: 'light' });
-  await dash.locator('select[name="session"]').selectOption('3');
-  await dash.screenshot({ path: join(output, 'dashboard-3x3.png'), fullPage: true });
-  await dash.locator('select[name="session"]').selectOption('4');
-  await dash.screenshot({ path: join(output, 'dashboard-3phase.png'), fullPage: true });
   await dash.setViewportSize({ width: 420, height: 900 });
-  await dash.locator('select[name="session"]').selectOption('2');
   await dash.waitForTimeout(200);
   await dash.screenshot({ path: join(output, 'dashboard-narrow.png'), fullPage: true });
   await dash.setViewportSize({ width: 1360, height: 900 });
@@ -243,44 +239,50 @@ await withChrome(async (chrome) => {
 
   await timer.bringToFront();
   await importSample(timer, sampleExport({ useMilli: true, timeFormat: 'm', trim: 'p10', trimr: '1' }));
-  await dash.bringToFront();
-  await dash.reload();
-  await dash.locator('.stats').waitFor();
+  await reopen();
   await compareNumbers(timer, dash);
   passed('numbers match csTimer with milliseconds, mm:ss and another trim');
 
-  // Real solves in five phases, timed by csTimer itself.
+  // Solves timed by csTimer itself, a normal one and one in three phases.
   await timer.bringToFront();
   await timer.locator('#stats select').first().selectOption('10');
+  const solve = async (waits) => {
+    await timer.keyboard.down('Space');
+    await timer.waitForTimeout(900);
+    await timer.keyboard.up('Space');
+    for (const ms of waits) {
+      await timer.waitForTimeout(ms);
+      await timer.keyboard.down('Space');
+      await timer.waitForTimeout(40);
+      await timer.keyboard.up('Space');
+    }
+    await timer.waitForTimeout(1500);
+  };
+  await solve([1500]);
   await timer.locator('.mybutton.c1').click();
   const options = timer.locator('.dialogoption');
   await options.locator('.tab', { hasText: 'timer' }).click();
-  for (let i = 0; i < 4; i++) await options.locator('input[name="phases"][value="+"]').click();
-  await timer.screenshot({ path: join(output, 'cstimer-multiphase.png') });
-  await options.getByText('OK', { exact: true }).or(options.locator('input[value="OK"]')).first().click();
+  for (let i = 0; i < 2; i++) await options.locator('input[name="phases"][value="+"]').click();
+  await options.locator('input[value="OK"]').dispatchEvent('click'); // an ad may cover it
   await timer.waitForTimeout(500);
-  const waits = [900, 600, 300, 1200, 500];
-  await timer.keyboard.down('Space');
-  await timer.waitForTimeout(900);
-  await timer.keyboard.up('Space');
-  for (const ms of waits) {
-    await timer.waitForTimeout(ms);
-    await timer.keyboard.down('Space');
-    await timer.waitForTimeout(40);
-    await timer.keyboard.up('Space');
-  }
-  await timer.waitForTimeout(1500);
-  const live = parseData(await timer.evaluate(readCsTimer)).sessions.find((s) => s.id === 10);
-  assert.equal(live.solves.length, 1);
-  assert.equal(live.solves[0].phases.length, 5);
-  live.solves[0].phases.forEach((ms, i) => assert.ok(ms >= waits[i] - 50 && ms < waits[i] + 400, `phase ${i + 1}: ${ms}`));
-  passed(`a real 5-phase solve is read in order: ${live.solves[0].phases.join(' ')}`);
+  await solve([900, 600, 1200]);
+  const today = parseData(await timer.evaluate(readCsTimer));
+  const live = today.sessions.find((s) => s.id === 10).solves;
+  assert.equal(live.length, 2);
+  assert.ok(live[0].time >= 1450 && live[0].time < 1900, `normal: ${live[0].time}`);
+  assert.ok(live[1].time >= 2700 && live[1].time < 3300, `three phases: ${live[1].time}`);
+  assert.equal(practice(today.sessions, PERIODS[0]).buckets.at(-1).count, 2);
+  await dash.bringToFront();
+  // Headless Chrome does not report the switch between tabs.
+  await dash.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await dash.waitForTimeout(700);
+  await dash.locator('select[name="session"]').selectOption('10');
+  assert.ok((await dash.locator('.stats').innerText()).includes(formatTime(live[0].time, today.settings)));
+  passed(`new solves, also a multi-phase one, show up under today: ${live.map((s) => s.time).join(' ')}`);
 
   const requests = [];
   dash.on('request', (r) => { if (!r.url().startsWith('chrome-extension://')) requests.push(r.url()); });
-  await dash.bringToFront();
-  await dash.reload();
-  await dash.locator('.stats').waitFor();
+  await reopen();
   assert.deepEqual(requests, []);
   dash.removeAllListeners('console'); // the blocked request is logged as an error
   await assert.rejects(dash.evaluate(() => fetch('https://example.com')));

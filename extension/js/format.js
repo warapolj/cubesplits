@@ -1,3 +1,4 @@
+import { locale, t } from './i18n.js';
 import { DNF } from './stats.js';
 
 // A single time, cut (not rounded) to the digits csTimer shows.
@@ -46,4 +47,19 @@ export function parseTime(text) {
   if (!m) return null;
   const ms = Math.round((Number(m[1] || 0) * 60 + Number(m[2])) * 1000);
   return ms > 0 ? ms : null;
+}
+
+export const formatDate = (sec) =>
+  sec ? new Date(sec * 1000).toLocaleDateString(locale, { year: 'numeric', month: 'short', day: 'numeric' }) : '-';
+
+export const formatDay = (ms) => new Date(ms).toLocaleDateString(locale, { month: 'short', day: 'numeric' });
+
+// Time spent: "2 ชม. 15 นาที". Never negative; callers say which way it went.
+export function formatDuration(ms) {
+  const sec = Math.round(Math.abs(ms) / 1000);
+  if (sec < 60) return t('seconds', { s: sec });
+  const min = Math.round(sec / 60);
+  if (min < 60) return t('minutes', { m: min });
+  const h = Math.floor(min / 60);
+  return min % 60 ? t('hoursMinutes', { h, m: min % 60 }) : t('hours', { h });
 }
